@@ -190,6 +190,7 @@ const nbVoiesOptions = [
   { value: 50, label: "Plus de 50" },
   { value: 100, label: "Plus de 100" },
   { value: 200, label: "Plus de 200" },
+  { value: 500, label: "Plus de 500" },
 ];
 
 // Active filter indicators
