@@ -10,7 +10,11 @@ import {
   type PlanItem,
 } from '@/utils/gtfs-match'
 import {
-  MAX_GTFS_ZIP_BYTES,
+  fetchGtfsZip,
+  gtfsSourceLabel,
+  gtfsSources,
+  type LigneGtfsSource,
+  parseGtfsUrl,
   listRouteStopPairs,
   listRouteStops,
   listRoutes,
@@ -113,25 +117,6 @@ function planFor(feed: GtfsFeed, route: GtfsRoute, stops: GtfsStop[]) {
   }
 }
 
-/** Zip trop volumineux : pas d'analyse, et des pistes pour réduire la portée du GTFS. */
-function showGtfsTooLarge(sizeBytes: number) {
-  const box = el('gtfs-error')!
-  const mo = (sizeBytes / 1024 / 1024).toFixed(1).replace('.', ',')
-  const lien = document.createElement('a')
-  lien.href = 'https://transport.data.gouv.fr/datasets'
-  lien.target = '_blank'
-  lien.rel = 'noopener'
-  lien.className = 'link'
-  lien.textContent = 'transport.data.gouv.fr'
-  box.replaceChildren(
-    `Ce fichier fait ${mo} Mo : au-delà de ${MAX_GTFS_ZIP_BYTES / 1024 / 1024} Mo, l'analyse est trop lourde pour le navigateur. ` +
-      'Prenez un GTFS plus restreint (sur ',
-    lien,
-    ", les GTFS sont publiés réseau par réseau) ou réduisez-le à la ou aux lignes voulues avec un outil de filtrage de GTFS (par ex. gtfstools sous R, gtfsutils sous Python) avant de l'importer.",
-  )
-  box.classList.remove('hidden')
-}
-
 document.addEventListener('DOMContentLoaded', () => {
   // --- Arrêts liés (liste Vue branchée sur les événements du script carte) ---
   const mountEl = el('vue-arrets-lies')
@@ -157,29 +142,37 @@ document.addEventListener('DOMContentLoaded', () => {
     }).mount(mountEl)
   }
 
-  // --- Import GTFS : zip → liste des lignes → choix → champs + géométrie ---
+  // --- Import GTFS : URL du zip → liste des lignes → choix → champs + géométrie ---
   let feed: GtfsFeed | null = null
   let routes: GtfsRoute[] = []
   const routesSelect = el<HTMLSelectElement>('gtfs-routes')!
-  input('gtfs-file').addEventListener('change', async (e) => {
-    const file = (e.target as HTMLInputElement).files?.[0]
-    if (!file) return
+  const loadBtn = el<HTMLButtonElement>('gtfs-load')!
+  const loadGtfs = async () => {
+    const url = input('gtfs-url').value.trim()
     showError('gtfs-error', null)
     window.ligneClearGtfsStops?.()
     el('gtfs-choose')!.classList.add('hidden')
     setStopsButtons(false)
-    if (file.size > MAX_GTFS_ZIP_BYTES) {
-      showGtfsTooLarge(file.size)
+    feed = null
+    if (!parseGtfsUrl(url)) {
+      showError('gtfs-error', "Saisissez l'URL (http ou https) du fichier GTFS.")
       return
     }
+    loadBtn.disabled = true
+    loadBtn.textContent = 'Chargement…'
     try {
-      feed = readGtfs(new Uint8Array(await file.arrayBuffer()))
+      feed = readGtfs(await fetchGtfsZip(url))
       routes = listRoutes(feed)
     } catch (err) {
       feed = null
-      showError('gtfs-error', `Fichier GTFS illisible : ${err instanceof Error ? err.message : err}`)
+      showError('gtfs-error', `GTFS non chargé : ${err instanceof Error ? err.message : err}`)
       return
+    } finally {
+      loadBtn.disabled = false
+      loadBtn.textContent = 'Charger'
     }
+    // Le lien est conservé sur la ligne (champ « Fichier GTFS (URL) »), pour la mise à jour
+    setField('gtfs_url', url)
     routesSelect.innerHTML = '<option value="">Choisir une ligne…</option>'
     routes.forEach((r, i) => {
       const o = document.createElement('option')
@@ -188,6 +181,29 @@ document.addEventListener('DOMContentLoaded', () => {
       routesSelect.appendChild(o)
     })
     el('gtfs-choose')!.classList.remove('hidden')
+  }
+  // « Réutiliser un GTFS » : URL des lignes existantes, groupées par opérateur et URL
+  const reuse = el<HTMLSelectElement>('gtfs-reuse')
+  if (reuse) {
+    const lignes = JSON.parse(el('gtfs-lignes')?.textContent || '[]') as LigneGtfsSource[]
+    for (const s of gtfsSources(lignes)) {
+      const o = document.createElement('option')
+      o.value = s.url
+      o.title = s.url
+      o.textContent = gtfsSourceLabel(s)
+      reuse.appendChild(o)
+    }
+    reuse.addEventListener('change', () => {
+      input('gtfs-url').value = reuse.value
+      reuse.value = ''
+    })
+  }
+  loadBtn.addEventListener('click', loadGtfs)
+  input('gtfs-url').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      loadGtfs()
+    }
   })
   // « Montrer / Importer les arrêts » (au-dessus de la carte) : actifs une fois une ligne GTFS choisie
   const stopsButtons = ['gtfs-show-stops', 'gtfs-import-stops'].map((id) => el<HTMLButtonElement>(id)!)
@@ -292,6 +308,7 @@ document.addEventListener('DOMContentLoaded', () => {
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`fetch_ligne ${r.status}`))))
       .then((data) => {
         for (const key of Object.keys(FIELDS) as FieldKey[]) setField(key, data.ligne[key] ?? '')
+        input('gtfs-url').value = data.ligne.gtfs_url ?? ''
         if (data.ligne.geometry) setGeometry(data.ligne.geometry)
         const apply = () => (data.arret_ids as number[]).forEach((id) => window.ligneSetArretLinked?.(id, true))
         if (window.ligneSetArretLinked) apply()

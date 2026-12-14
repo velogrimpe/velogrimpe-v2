@@ -1,6 +1,5 @@
 import { test, expect, Page } from '@playwright/test'
-import { closeSync, openSync, readFileSync, rmSync, ftruncateSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { execSync } from 'node:child_process'
 import { resolve } from 'node:path'
 
@@ -16,6 +15,19 @@ const ROOT = resolve(__dirname, '../..')
 const ADMIN_TOKEN = /['"]admin_token['"]\s*=>\s*['"]([^'"]+)['"]/.exec(readFileSync(resolve(ROOT, 'config.php'), 'utf8'))![1]
 const GTFS_ZIP = resolve(ROOT, 'assets/gtfs_savoie.zip')
 const URL_ADMIN = '/ajout/ajout_ligne.php'
+const GTFS_URL = 'https://gtfs.test/permanent/savoie.zip'
+
+/** Sert `body` à l'URL GTFS factice (avec CORS, comme le lien permanent data.gouv.fr) : aucun accès réseau réel. */
+async function mockGtfs(page: Page, body: Buffer | string = readFileSync(GTFS_ZIP), status = 200) {
+  await page.route(GTFS_URL, (route) =>
+    route.fulfill({ status, body, contentType: 'application/zip', headers: { 'access-control-allow-origin': '*' } }),
+  )
+}
+async function chargerGtfs(page: Page) {
+  await mockGtfs(page)
+  await page.locator('#gtfs-url').fill(GTFS_URL)
+  await page.locator('#gtfs-load').click()
+}
 const BEARER = { Authorization: `Bearer ${ADMIN_TOKEN}` }
 
 const GEOMETRY = {
@@ -309,7 +321,7 @@ test.describe('ajout_ligne.php — contrôles de la carte, halo et édition du t
 test.describe('ajout_ligne.php — import GTFS', () => {
   test('liste les lignes de routes.txt et remplit le formulaire + la carte', async ({ page }) => {
     await page.goto(URL_ADMIN)
-    await page.locator('#gtfs-file').setInputFiles(GTFS_ZIP)
+    await chargerGtfs(page)
 
     const options = page.locator('#gtfs-routes option:not([value=""])')
     await expect(options).toHaveCount(20)
@@ -330,28 +342,47 @@ test.describe('ajout_ligne.php — import GTFS', () => {
     await expect(page.locator('.vg-ligne-geometry').first()).toBeAttached()
   })
 
-  test('un zip de plus de 200 Mo est refusé, avec un conseil pour réduire le GTFS', async ({ page }) => {
-    // Fichier creux de 201 Mo (un buffer Playwright est limité à 50 Mo) : seule sa taille compte
-    const gros = resolve(tmpdir(), `gros-gtfs-${process.pid}.zip`)
-    const fd = openSync(gros, 'w')
-    ftruncateSync(fd, 201 * 1024 * 1024)
-    closeSync(fd)
+  test("le lien chargé est conservé dans le champ « Fichier GTFS (URL) »", async ({ page }) => {
+    await page.goto(URL_ADMIN)
+    await chargerGtfs(page)
+    await expect(page.locator('#gtfs-routes option:not([value=""])')).toHaveCount(20)
+    await expect(page.locator('#ligne_gtfs_url')).toHaveValue(GTFS_URL)
+  })
+
+  test('« Réutiliser un GTFS » propose les URL des lignes existantes, groupées par opérateur', async ({ page, request }) => {
+    const res = await request.post('/api/add_ligne.php', {
+      headers: BEARER,
+      data: { nom: 'PHPUnit e2e reuse gtfs', numero: 'R1', operateur: 'Opérateur e2e reuse', gtfs_url: GTFS_URL },
+    })
+    const id = (await res.json()).ligne_id
     try {
       await page.goto(URL_ADMIN)
-      await page.locator('#gtfs-file').setInputFiles(gros)
+      const option = page.locator('#gtfs-reuse option', { hasText: 'Opérateur e2e reuse (R1)' })
+      await expect(option).toHaveText(`Opérateur e2e reuse (R1) - ${GTFS_URL}`)
+      await page.locator('#gtfs-reuse').selectOption({ index: (await page.locator('#gtfs-reuse option').evaluateAll((o, t) => o.findIndex((x) => x.textContent!.includes(t)), 'Opérateur e2e reuse')) })
+      await expect(page.locator('#gtfs-url')).toHaveValue(GTFS_URL)
     } finally {
-      rmSync(gros, { force: true })
+      await request.post('/api/delete_ligne.php', { headers: BEARER, data: { ligne_id: id } })
     }
-    const erreur = page.locator('#gtfs-error')
-    await expect(erreur).toBeVisible()
-    await expect(erreur).toContainText('200 Mo')
-    await expect(erreur.locator('a[href*="transport.data.gouv.fr"]')).toHaveCount(1)
+  })
+
+  test('une URL non http(s) ou un serveur en erreur affichent une erreur', async ({ page }) => {
+    await page.goto(URL_ADMIN)
+    await page.locator('#gtfs-url').fill('ftp://exemple.org/g.zip')
+    await page.locator('#gtfs-load').click()
+    await expect(page.locator('#gtfs-error')).toContainText('http')
+    await mockGtfs(page, 'introuvable', 404)
+    await page.locator('#gtfs-url').fill(GTFS_URL)
+    await page.locator('#gtfs-load').click()
+    await expect(page.locator('#gtfs-error')).toContainText('HTTP 404')
     await expect(page.locator('#gtfs-choose')).toBeHidden()
   })
 
   test('un fichier qui n\'est pas un GTFS affiche une erreur sans casser le formulaire', async ({ page }) => {
     await page.goto(URL_ADMIN)
-    await page.locator('#gtfs-file').setInputFiles({ name: 'x.zip', mimeType: 'application/zip', buffer: Buffer.from('pas un zip') })
+    await mockGtfs(page, 'pas un zip')
+    await page.locator('#gtfs-url').fill(GTFS_URL)
+    await page.locator('#gtfs-load').click()
     await expect(page.locator('#gtfs-error')).toBeVisible()
     await expect(page.locator('form#form')).toBeVisible()
   })
@@ -501,7 +532,7 @@ test.afterEach(() => {
 })
 
 async function choisirLigneGtfs(page: Page, numero: string) {
-  await page.locator('#gtfs-file').setInputFiles(GTFS_ZIP)
+  await chargerGtfs(page)
   await expect(page.locator('#gtfs-routes option:not([value=""])')).toHaveCount(20)
   const value = await page.locator('#gtfs-routes option').evaluateAll(
     (opts, n) => (opts as HTMLOptionElement[]).find((o) => o.textContent!.startsWith(n + ' —'))!.value,

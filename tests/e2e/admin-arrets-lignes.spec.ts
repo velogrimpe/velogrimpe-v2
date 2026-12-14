@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, Page } from '@playwright/test'
 import { execSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -15,6 +15,16 @@ const ROOT = resolve(__dirname, '../..')
 const ADMIN_TOKEN = /['"]admin_token['"]\s*=>\s*['"]([^'"]+)['"]/.exec(readFileSync(resolve(ROOT, 'config.php'), 'utf8'))![1]
 const BEARER = { Authorization: `Bearer ${ADMIN_TOKEN}` }
 const GTFS_ZIP = resolve(ROOT, 'assets/gtfs_savoie.zip')
+const GTFS_URL = 'https://gtfs.test/permanent/savoie.zip'
+
+/** Charge le GTFS de test depuis une URL factice (avec CORS) : aucun accès réseau réel. */
+async function chargerGtfs(page: Page) {
+  await page.route(GTFS_URL, (route) =>
+    route.fulfill({ body: readFileSync(GTFS_ZIP), contentType: 'application/zip', headers: { 'access-control-allow-origin': '*' } }),
+  )
+  await page.getByTestId('gtfs-url').fill(GTFS_URL)
+  await page.getByTestId('gtfs-load').click()
+}
 const PAGE = process.env.ADMIN_PAGE ?? '/admin/arrets_lignes.php'
 const auth = process.env.ADMIN_BASIC_AUTH
 
@@ -98,7 +108,7 @@ test('Import GTFS : bilan puis confirmation remplace tracé et arrêts', async (
   const id = await creerLigne(request, { nom: 'PHPUnit e2e admin gtfs' })
   await page.goto(`${PAGE}?q=PHPUnit e2e admin gtfs`)
   await page.locator(`[data-gtfs-ligne="${id}"]`).click()
-  await page.getByTestId('gtfs-file').setInputFiles(GTFS_ZIP)
+  await chargerGtfs(page)
   await page.getByTestId('gtfs-route').selectOption({ index: 1 })
   // Pendant l'analyse : spinner, libellé « Analyse… » et bouton désactivé
   await page.evaluate(() => {
@@ -119,6 +129,8 @@ test('Import GTFS : bilan puis confirmation remplace tracé et arrêts', async (
   await page.getByRole('button', { name: "Confirmer l'import" }).click()
   await page.waitForLoadState('load')
   await expect.poll(() => Number(mysql(`SELECT COUNT(*) FROM arrets_lignes_transport WHERE ligne_id = ${id}`))).toBeGreaterThan(0)
+  // Le lien du GTFS est conservé sur la ligne (mise à jour ultérieure)
+  expect(mysql(`SELECT gtfs_url FROM lignes_transport WHERE id = ${id}`)).toBe(GTFS_URL)
 })
 
 test('« + » des lignes : crée une ligne avec infos de base, tracé et arrêts du GTFS', async ({ page }) => {
@@ -126,7 +138,7 @@ test('« + » des lignes : crée une ligne avec infos de base, tracé et arrêts
   await page.goto(PAGE)
   await page.locator('[data-gtfs-ligne="new"]').click()
   await expect(page.locator('dialog[open] h3')).toContainText('nouvelle ligne')
-  await page.getByTestId('gtfs-file').setInputFiles(GTFS_ZIP)
+  await chargerGtfs(page)
   await page.getByTestId('gtfs-route').selectOption({ index: 1 })
   await page.getByTestId('gtfs-analyser').click()
   await expect(page.getByTestId('gtfs-nouvelle-ligne')).toContainText('Ligne créée')
@@ -137,6 +149,7 @@ test('« + » des lignes : crée une ligne avec infos de base, tracé et arrêts
   const id = Number(mysql(`SELECT id FROM lignes_transport WHERE id > ${avant}`))
   lignesCreees.push(id)
   expect(mysql(`SELECT nom <> '' AND ref IS NOT NULL AND geometry IS NOT NULL FROM lignes_transport WHERE id = ${id}`)).toBe('1')
+  expect(mysql(`SELECT gtfs_url FROM lignes_transport WHERE id = ${id}`)).toBe(GTFS_URL)
   expect(Number(mysql(`SELECT COUNT(*) FROM arrets_lignes_transport WHERE ligne_id = ${id}`))).toBeGreaterThan(0)
 })
 

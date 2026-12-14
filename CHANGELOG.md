@@ -4,6 +4,12 @@ Tous les changements notables de ce projet sont documentés dans ce fichier.
 
 Le format s'appuie sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 
+## 2026-12-12
+
+### Changed
+
+- **Import GTFS par URL** (admin `arrets_lignes.php` et `ajout/ajout_ligne.php`) : on saisit l'URL du zip GTFS au lieu de le téléverser. Le formulaire recommande un **lien permanent** (pour transport.data.gouv.fr : `https://www.data.gouv.fr/api/1/datasets/r/<uuid>`) et conserve l'URL chargée dans `lignes_transport.gtfs_url` (préremplie à la réouverture), afin de permettre une mise à jour. Le zip est téléchargé directement par le navigateur (`fetchGtfsZip`, `frontend/src/utils/gtfs.ts`, 200 Mo max) : pas de proxy serveur, le serveur d'origine doit donc autoriser le CORS (ce que ne fait pas `transport.data.gouv.fr/resources/<id>/download`, qui redirige sans en-tête CORS). Un sélecteur « Réutiliser un GTFS » propose les URL déjà utilisées par des lignes, groupées par opérateur et URL (`Opérateur (n° lignes) - url`, `gtfsSources` dans `utils/gtfs.ts`).
+
 ## 2026-11-23
 
 ### Added

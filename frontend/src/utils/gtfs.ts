@@ -103,6 +103,115 @@ const WANTED = [
   "stop_times.txt",
 ];
 
+/** Une URL http(s) bien formée (sinon null). */
+export function parseGtfsUrl(raw: string): URL | null {
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === "http:" || u.protocol === "https:" ? u : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Télécharge le zip GTFS depuis son URL, directement depuis le navigateur (aucun proxy serveur).
+ * Le serveur d'origine doit donc autoriser la lecture inter-origines (CORS) : c'est le cas du lien permanent
+ * data.gouv.fr (`https://www.data.gouv.fr/api/1/datasets/r/<uuid>`) et de static.data.gouv.fr, pas
+ * de `transport.data.gouv.fr/resources/<id>/download`.
+ */
+export async function fetchGtfsZip(
+  rawUrl: string,
+  fetchFn: (url: string) => Promise<Response> = (u) => fetch(u),
+): Promise<Uint8Array> {
+  const url = parseGtfsUrl(rawUrl);
+  if (!url) throw new Error("L'URL doit commencer par http:// ou https://.");
+  const mo = MAX_GTFS_ZIP_BYTES / 1024 / 1024;
+  const trop = (taille?: number) =>
+    new Error(
+      `Ce fichier ${taille ? `fait ${(taille / 1024 / 1024).toFixed(1)} Mo : au-delà de` : "dépasse"} ${mo} Mo, l'analyse est trop lourde pour le navigateur. Prenez un GTFS plus restreint (transport.data.gouv.fr).`,
+    );
+  let res: Response;
+  try {
+    res = await fetchFn(url.toString());
+  } catch {
+    throw new Error(
+      "Téléchargement impossible : réseau indisponible, ou le serveur n'autorise pas la lecture depuis un navigateur (CORS). " +
+        "Utilisez le lien permanent data.gouv.fr de la ressource (https://www.data.gouv.fr/api/1/datasets/r/…), qui l'autorise.",
+    );
+  }
+  if (!res.ok) throw new Error(`Le serveur a répondu HTTP ${res.status}.`);
+  const annonce = Number(res.headers.get("content-length"));
+  if (annonce > MAX_GTFS_ZIP_BYTES) {
+    await res.body?.cancel();
+    throw trop(annonce);
+  }
+  const morceaux: Uint8Array[] = [];
+  let total = 0;
+  const reader = res.body?.getReader();
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_GTFS_ZIP_BYTES) {
+        await reader.cancel();
+        throw trop();
+      }
+      morceaux.push(value);
+    }
+  }
+  const zip = new Uint8Array(total);
+  let pos = 0;
+  for (const m of morceaux) {
+    zip.set(m, pos);
+    pos += m.byteLength;
+  }
+  // Signature d'un zip : « PK »
+  if (zip.length < 4 || zip[0] !== 0x50 || zip[1] !== 0x4b)
+    throw new Error("Ce lien ne renvoie pas une archive zip (GTFS attendu).");
+  return zip;
+}
+
+/** Ligne existante, pour proposer de réutiliser son GTFS. */
+export interface LigneGtfsSource {
+  operateur: string | null;
+  numero: string | null;
+  nom: string;
+  gtfs_url: string | null;
+}
+/** URL GTFS déjà utilisée, avec les lignes concernées (numéro, à défaut nom). */
+export interface GtfsSource {
+  cle: string;
+  operateur: string;
+  url: string;
+  noms: string[];
+}
+
+/** URL GTFS des lignes existantes, groupées par (opérateur, url) et triées par opérateur puis URL. */
+export function gtfsSources(lignes: LigneGtfsSource[]): GtfsSource[] {
+  const groupes = new Map<string, GtfsSource>();
+  for (const l of lignes) {
+    const url = l.gtfs_url?.trim();
+    if (!url) continue;
+    const operateur = l.operateur?.trim() ?? "";
+    const cle = `${operateur}\u0000${url}`;
+    const g = groupes.get(cle) ?? { cle, operateur, url, noms: [] };
+    g.noms.push(l.numero?.trim() || l.nom);
+    groupes.set(cle, g);
+  }
+  return [...groupes.values()].sort((a, b) => a.operateur.localeCompare(b.operateur, "fr") || a.url.localeCompare(b.url));
+}
+
+const MAX_NOMS = 6;
+const MAX_URL = 70;
+
+/** « Opérateur (n° lignes) - url », tronqué. */
+export function gtfsSourceLabel(s: GtfsSource): string {
+  const noms = s.noms.length > MAX_NOMS ? `${s.noms.slice(0, MAX_NOMS).join(", ")}… +${s.noms.length - MAX_NOMS}` : s.noms.join(", ");
+  const url = s.url.length > MAX_URL ? `${s.url.slice(0, MAX_URL)}…` : s.url;
+  return `${s.operateur || "Sans opérateur"} (${noms}) - ${url}`;
+}
+
 /** Dézippe un GTFS et lit les fichiers utiles à l'import d'une ligne. */
 export function readGtfs(zip: Uint8Array): GtfsFeed {
   const files = unzipSync(zip, {

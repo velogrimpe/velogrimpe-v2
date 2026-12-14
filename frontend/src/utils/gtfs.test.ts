@@ -3,7 +3,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import {
+  MAX_GTFS_ZIP_BYTES,
   agencyForRoute,
+  fetchGtfsZip,
+  gtfsSourceLabel,
+  gtfsSources,
+  parseGtfsUrl,
   listRouteStopPairs,
   listRouteStops,
   listRoutes,
@@ -329,5 +334,94 @@ describe('simplifyLine / shapesToMultiLineString (volume)', () => {
   test('arrondit à 5 décimales', () => {
     const txt = 'shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\na,45.123456789,5.987654321,0\na,45.2,6,1\n'
     expect(shapesToMultiLineString(txt)!.coordinates[0]![0]).toEqual([5.98765, 45.12346])
+  })
+})
+
+describe('parseGtfsUrl / fetchGtfsZip', () => {
+  const ZIP = new Uint8Array([0x50, 0x4b, 3, 4, 1])
+  const rep = (body: BodyInit | null = ZIP, init: ResponseInit = {}) => Promise.resolve(new Response(body, init))
+
+  test('parseGtfsUrl : http(s) seulement', () => {
+    expect(parseGtfsUrl(' https://a.fr/x.zip ')?.hostname).toBe('a.fr')
+    expect(parseGtfsUrl('http://a.fr')).not.toBeNull()
+    expect(parseGtfsUrl('ftp://a.fr')).toBeNull()
+    expect(parseGtfsUrl('pas une url')).toBeNull()
+  })
+
+  test('retourne les octets du zip', async () => {
+    let appelee = ''
+    const zip = await fetchGtfsZip('https://a.fr/g.zip', (u) => ((appelee = u), rep()))
+    expect(appelee).toBe('https://a.fr/g.zip')
+    expect([...zip]).toEqual([...ZIP])
+  })
+
+  test('URL invalide : pas de requête', async () => {
+    let n = 0
+    await expect(fetchGtfsZip('ftp://a.fr/g.zip', () => (n++, rep()))).rejects.toThrow(/http/)
+    expect(n).toBe(0)
+  })
+
+  test('réseau / CORS : message avec le lien permanent data.gouv.fr', async () => {
+    await expect(fetchGtfsZip('https://a.fr/g.zip', () => Promise.reject(new TypeError('Failed to fetch')))).rejects.toThrow(/CORS.*data\.gouv\.fr/s)
+  })
+
+  test('HTTP en erreur', async () => {
+    await expect(fetchGtfsZip('https://a.fr/g.zip', () => rep('x', { status: 404 }))).rejects.toThrow(/HTTP 404/)
+  })
+
+  test('trop volumineux : Content-Length annoncé, ou flux', async () => {
+    await expect(
+      fetchGtfsZip('https://a.fr/g.zip', () => rep(ZIP, { headers: { 'content-length': String(MAX_GTFS_ZIP_BYTES + 1) } })),
+    ).rejects.toThrow(/Mo/)
+    const gros = new ReadableStream<Uint8Array>({
+      pull(c) {
+        c.enqueue(new Uint8Array(64 * 1024 * 1024))
+      },
+    })
+    await expect(fetchGtfsZip('https://a.fr/g.zip', () => rep(gros))).rejects.toThrow(/dépasse/)
+  })
+
+  test("pas un zip (HTML, trop court, sans corps)", async () => {
+    await expect(fetchGtfsZip('https://a.fr/g.zip', () => rep('<html>'))).rejects.toThrow(/zip/)
+    await expect(fetchGtfsZip('https://a.fr/g.zip', () => rep('PK'))).rejects.toThrow(/zip/)
+    await expect(fetchGtfsZip('https://a.fr/g.zip', () => rep(null, { status: 200 }))).rejects.toThrow(/zip/)
+  })
+
+  test('zip lisible par readGtfs après téléchargement', async () => {
+    const zip = zipSync({ 'routes.txt': strToU8('route_id,route_short_name,route_long_name\nR1,1,Ligne\n') })
+    const feed = readGtfs(await fetchGtfsZip('https://a.fr/g.zip', () => rep(zip)))
+    expect(feed.routes).toHaveLength(1)
+  })
+})
+
+describe('gtfsSources / gtfsSourceLabel', () => {
+  const l = (operateur: string | null, numero: string | null, nom: string, gtfs_url: string | null) => ({ operateur, numero, nom, gtfs_url })
+
+  test('groupe par (opérateur, url), ignore les lignes sans url, trie par opérateur puis url', () => {
+    const s = gtfsSources([
+      l('Marseille', '23', 'A', 'https://a.fr/m.zip'),
+      l('REGION', 'A73', 'Ain', 'https://a.fr/r.zip'),
+      l('Marseille', null, 'Nom sans numéro', ' https://a.fr/m.zip '),
+      l('Marseille', 'M2', 'B', 'https://a.fr/m.zip'),
+      l('Mistral', '36', 'C', ''),
+      l('Mistral', '37', 'D', null),
+      l(null, '1', 'E', 'https://a.fr/x.zip'),
+      l('Marseille', '5', 'F', 'https://a.fr/m2.zip'),
+    ])
+    expect(s.map((x) => [x.operateur, x.url, x.noms])).toEqual([
+      ['', 'https://a.fr/x.zip', ['1']],
+      ['Marseille', 'https://a.fr/m.zip', ['23', 'Nom sans numéro', 'M2']],
+      ['Marseille', 'https://a.fr/m2.zip', ['5']],
+      ['REGION', 'https://a.fr/r.zip', ['A73']],
+    ])
+  })
+
+  test('libellé « Opérateur (n° lignes) - url », tronqué', () => {
+    const [m] = gtfsSources([l('Marseille', '23', 'A', 'https://a.fr/m.zip'), l('Marseille', 'M2', 'B', 'https://a.fr/m.zip')])
+    expect(gtfsSourceLabel(m!)).toBe('Marseille (23, M2) - https://a.fr/m.zip')
+    const [sans] = gtfsSources([l(null, '1', 'E', 'https://a.fr/' + 'x'.repeat(100))])
+    expect(gtfsSourceLabel(sans!)).toMatch(/^Sans opérateur \(1\) - https:\/\/a\.fr\/x+…$/)
+    const nombreuses = gtfsSources(Array.from({ length: 9 }, (_, i) => l('Op', String(i), 'n', 'https://a.fr/z.zip')))
+    expect(gtfsSourceLabel(nombreuses[0]!)).toContain('0, 1, 2, 3, 4, 5… +3')
   })
 })

@@ -6,7 +6,7 @@
  * Également utilisé par l'import GTFS de l'admin (AdminLigneGtfsImport.vue), avec ses propres libellés.
  */
 import { computed, reactive } from "vue";
-import { describePlanItem, type GtfsDiff } from "@/utils/gtfs-match";
+import { planItemBadge, type GtfsDiff } from "@/utils/gtfs-match";
 
 const props = withDefaults(
   defineProps<{
@@ -75,8 +75,8 @@ const apply = () =>
       <label v-for="(a, i) in diff.added" :key="a.stop.id" class="flex items-center gap-2 py-0.5 cursor-pointer">
         <input v-model="addedChecked[i]" type="checkbox" class="checkbox checkbox-xs" />
         <span>{{ a.stop.nom }}</span>
-        <span class="badge badge-xs" :class="a.arret ? 'badge-ghost' : 'badge-success'">
-          {{ a.arret ? `lier à « ${a.arret.nom} » (#${a.arret.id})` : describePlanItem(a.item) }}
+        <span class="badge badge-xs" :class="planItemBadge(a.item).className" :title="planItemBadge(a.item).title">
+          {{ planItemBadge(a.item).label }}
         </span>
       </label>
     </div>

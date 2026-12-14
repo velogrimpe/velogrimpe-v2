@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
- * Import GTFS depuis admin/arrets_lignes.php : zip GTFS → choix de la route → géométrie (shapes.txt) + plan
+ * Import GTFS depuis admin/arrets_lignes.php : URL du zip GTFS (téléchargé directement par le navigateur, lien
+ * permanent recommandé, conservé sur la ligne pour sa mise à jour) → choix de la route → géométrie (shapes.txt) + plan
  * d'import des arrêts (mêmes règles que ajout_ligne.php : gtfs-match.ts), présenté en bilan (créés / regroupés /
  * liés / retirés) ; rien n'est écrit avant « Confirmer l'import », qui envoie l'ensemble à api/add_ligne.php.
  *  - mise à jour d'une ligne existante : remplace la géométrie et les arrêts liés, ses infos de base sont conservées ;
@@ -15,6 +16,10 @@ import GtfsComparaison from "@/components/ajout/GtfsComparaison.vue";
 import { compareGtfsStops, planItemEffect, type ArretGeo, type GtfsDiff } from "@/utils/gtfs-match";
 import {
   MAX_GTFS_ZIP_BYTES,
+  fetchGtfsZip,
+  gtfsSourceLabel,
+  gtfsSources,
+  parseGtfsUrl,
   listRouteStopPairs,
   listRouteStops,
   listRoutes,
@@ -51,7 +56,9 @@ interface Ligne {
   geometry: MultiLineString | null;
 }
 
-const page = JSON.parse(document.getElementById("page-data")!.textContent!) as { arrets: PageArret[]; token: string };
+const page = JSON.parse(document.getElementById("page-data")!.textContent!) as { arrets: PageArret[]; lignes: Ligne[]; token: string };
+// GTFS déjà utilisés par les lignes existantes (« Réutiliser un GTFS »), groupés par opérateur et URL
+const sources = gtfsSources(page.lignes ?? []);
 // Arrêts sélectionnables pour une ligne : orphelins et enfants, jamais les parents ni les supprimés
 const catalog: ArretGeo[] = page.arrets
   .filter((a) => !a.deleted && a.nb_enfants === 0)
@@ -73,7 +80,8 @@ const types = ref<string[]>(["bus"]);
 const busy = ref(false);
 const reading = ref(false); // lecture du zip
 const analysing = ref(false); // calcul du bilan
-const fileInput = ref<HTMLInputElement | null>(null);
+const gtfsUrl = ref(""); // champ saisi
+const loadedUrl = ref(""); // URL du GTFS réellement chargé : celle conservée sur la ligne
 
 const libelle = (l: { numero: string | null; nom: string }) => `${l.numero ? l.numero + " — " : ""}${l.nom}`;
 const titre = computed(() => (creation.value ? "nouvelle ligne" : ligne.value ? libelle(ligne.value) : ""));
@@ -97,11 +105,12 @@ function reset() {
   busy.value = false;
   reading.value = false;
   analysing.value = false;
-  if (fileInput.value) fileInput.value.value = "";
+  loadedUrl.value = "";
 }
 
 async function open(ligneId: number | null) {
   reset();
+  gtfsUrl.value = "";
   ligne.value = null;
   arretIds.value = [];
   creation.value = ligneId === null;
@@ -113,6 +122,7 @@ async function open(ligneId: number | null) {
     const data = await r.json();
     ligne.value = data.ligne;
     arretIds.value = data.arret_ids;
+    gtfsUrl.value = data.ligne.gtfs_url ?? "";
   } catch (e) {
     error.value = `Ligne illisible : ${e instanceof Error ? e.message : e}`;
   }
@@ -126,26 +136,28 @@ function close() {
   reset();
 }
 
-async function onFile(e: Event) {
-  const file = (e.target as HTMLInputElement).files?.[0];
+async function charger() {
+  const url = gtfsUrl.value.trim();
   feed.value = null;
   routes.value = [];
   routeIdx.value = "";
   diff.value = null;
   error.value = null;
-  if (!file) return;
-  if (file.size > MAX_GTFS_ZIP_BYTES) {
-    error.value = `Ce fichier fait ${(file.size / 1024 / 1024).toFixed(1)} Mo : au-delà de ${MAX_GTFS_ZIP_BYTES / 1024 / 1024} Mo, l'analyse est trop lourde pour le navigateur. Prenez un GTFS plus restreint (transport.data.gouv.fr) ou filtrez-le à la ligne voulue.`;
+  loadedUrl.value = "";
+  if (!parseGtfsUrl(url)) {
+    error.value = "Saisissez l'URL (http ou https) du fichier GTFS.";
     return;
   }
   reading.value = true;
-  await repaint();
   try {
-    feed.value = readGtfs(new Uint8Array(await file.arrayBuffer()));
+    const bytes = await fetchGtfsZip(url);
+    await repaint();
+    feed.value = readGtfs(bytes);
     routes.value = listRoutes(feed.value);
+    loadedUrl.value = url;
   } catch (err) {
     feed.value = null;
-    error.value = `Fichier GTFS illisible : ${err instanceof Error ? err.message : err}`;
+    error.value = `GTFS non chargé : ${err instanceof Error ? err.message : err}`;
     return;
   } finally {
     reading.value = false;
@@ -222,7 +234,8 @@ async function confirmer(sel: { added: number[]; removed: number[] }) {
         operateur: l.operateur ?? "",
         operateur_url: l.operateur_url ?? "",
         horaire_url: l.horaire_url ?? "",
-        gtfs_url: l.gtfs_url ?? "",
+        // Lien du GTFS chargé, conservé pour les mises à jour
+        gtfs_url: loadedUrl.value || (l.gtfs_url ?? ""),
         ref: l.ref ?? "",
         couleur: l.couleur ?? "",
         // Sans shapes.txt dans le GTFS, le tracé actuel est conservé
@@ -251,21 +264,55 @@ async function confirmer(sel: { added: number[]; removed: number[] }) {
         tracé et arrêts.
       </p>
 
-      <label class="form-control">
-        <b class="text-sm">Archive GTFS (.zip)</b>
-        <input
-          ref="fileInput"
-          type="file"
-          accept=".zip,application/zip"
-          class="file-input file-input-sm file-input-primary w-full"
-          :disabled="!ready || working"
-          data-testid="gtfs-file"
-          @change="onFile"
-        />
-        <span v-if="reading" class="text-sm flex items-center gap-2 mt-1" data-testid="gtfs-reading">
-          <span class="loading loading-spinner loading-xs"></span> Lecture du fichier…
-        </span>
-      </label>
+      <form class="form-control gap-1" @submit.prevent="charger">
+        <label for="gtfs-url" class="text-sm font-bold">URL du fichier GTFS (.zip)</label>
+        <!-- Grille : le champ, le sélecteur « OU » et le bouton partagent les mêmes colonnes -->
+        <div class="grid items-center gap-x-2 gap-y-2" :class="sources.length ? 'grid-cols-[auto_1fr_auto]' : 'grid-cols-[1fr_auto]'">
+          <!-- « OU » cerclé, au milieu, relié par une accolade aux deux champs -->
+          <span v-if="sources.length" class="relative row-span-2 self-stretch w-6" aria-hidden="true">
+            <span class="absolute top-4 bottom-4 left-3 -right-2 rounded-l-md border border-r-0 border-base-content/40"></span>
+            <span class="absolute left-0 top-1/2 -translate-y-1/2 grid size-6 place-items-center rounded-full border border-base-content/40 bg-base-100 text-[0.6rem] font-bold uppercase text-base-content/50">ou</span>
+          </span>
+          <input
+            id="gtfs-url"
+            v-model="gtfsUrl"
+            type="url"
+            class="input input-sm input-primary w-full"
+            placeholder="https://www.data.gouv.fr/api/1/datasets/r/…"
+            autocomplete="off"
+            :disabled="!ready || working"
+            data-testid="gtfs-url"
+          />
+          <button type="submit" class="btn btn-sm btn-primary" :disabled="!ready || working || !gtfsUrl.trim()" data-testid="gtfs-load">
+            <span v-if="reading" class="loading loading-spinner loading-xs" data-testid="gtfs-reading"></span>
+            {{ reading ? "Chargement…" : "Charger" }}
+          </button>
+          <template v-if="sources.length">
+            <select
+              class="select select-sm select-bordered w-full col-start-2"
+              aria-label="Réutiliser un GTFS"
+              :disabled="!ready || working"
+              data-testid="gtfs-reuse"
+              @change="
+                (e) => {
+                  gtfsUrl = (e.target as HTMLSelectElement).value;
+                  (e.target as HTMLSelectElement).value = '';
+                }
+              "
+            >
+              <option value="" disabled selected>Réutiliser un GTFS…</option>
+              <option v-for="s in sources" :key="s.cle" :value="s.url" :title="s.url">{{ gtfsSourceLabel(s) }}</option>
+            </select>
+          </template>
+        </div>
+        <p class="text-xs opacity-70">
+          Utilisez de préférence un <b>lien permanent</b> plutôt que l'adresse d'un fichier daté : il pointe toujours vers la
+          dernière version, et il est conservé sur la ligne pour permettre sa mise à jour. Pour un jeu de données de
+          transport.data.gouv.fr, c'est le lien permanent data.gouv.fr de la ressource
+          (<code>https://www.data.gouv.fr/api/1/datasets/r/…</code>), qui autorise la lecture depuis le navigateur. Fichier de
+          {{ MAX_GTFS_ZIP_BYTES / 1024 / 1024 }} Mo maximum.
+        </p>
+      </form>
 
       <div v-if="error" class="alert alert-error text-sm" role="alert">{{ error }}</div>
 

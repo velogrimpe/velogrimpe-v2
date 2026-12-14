@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   compareGtfsStops,
   describePlanItem,
+  planItemBadge,
   nouvelArretExtra,
   normalizeNom,
   planGtfsStops,
@@ -218,6 +219,22 @@ describe('describePlanItem / nouvelArretExtra', () => {
     expect(describePlanItem({ ...base, action: 'group', arret: x })).toMatch(/regroupé avec « Gare de Longchamp »/)
     expect(describePlanItem({ ...base, action: 'create', arret: null, groupe: 'g:q' })).toMatch(/regroupé/)
     expect(describePlanItem({ ...base, action: 'create', arret: null })).toMatch(/Nouvel arrêt/)
+  })
+
+  test('badges : un statut distinct, un libellé court, le détail en infobulle', () => {
+    const b = (p: object) => planItemBadge({ ...base, ...p } as never)
+    const all = [
+      b({ action: 'served', arret: x }),
+      b({ action: 'adopt', arret: x }),
+      b({ action: 'group', arret: x }),
+      b({ action: 'create', arret: null, groupe: 'g:q' }),
+      b({ action: 'create', arret: null }),
+    ]
+    expect(new Set(all.map((x) => x.label)).size).toBe(5)
+    expect(new Set(all.map((x) => x.className)).size).toBe(5)
+    all.forEach((x) => expect(x.label.length).toBeLessThanOrEqual(14))
+    expect(all[1]!.title).toContain('Gare de Longchamp')
+    expect(all[2]!.title).toContain('Gare de Longchamp')
   })
 
   test('champs de regroupement transmis à add_ligne.php', () => {

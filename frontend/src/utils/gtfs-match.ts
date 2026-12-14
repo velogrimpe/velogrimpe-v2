@@ -264,6 +264,25 @@ export function describePlanItem(it: PlanItem): string {
   }
 }
 
+/** Statut d'un arrêt GTFS du plan, en badge : libellé court, classe daisyUI et détail (infobulle). */
+export type PlanBadge = { label: string; className: string; title: string };
+
+export function planItemBadge(it: PlanItem): PlanBadge {
+  const nom = it.arret?.nom ?? "";
+  switch (it.action) {
+    case "served":
+      return { label: "Déjà suivi", className: "badge-ghost", title: `Arrêt existant : ${nom} (déjà suivi)` };
+    case "adopt":
+      return { label: "Existant", className: "badge-info", title: `Lier à l'arrêt existant « ${nom} » (#${it.arret?.id})` };
+    case "group":
+      return { label: "Regroupé", className: "badge-warning", title: `Nouvel arrêt, regroupé avec « ${nom} »` };
+    default:
+      return it.groupe
+        ? { label: "Nouveau groupé", className: "badge-accent", title: "Nouvel arrêt, regroupé avec les arrêts voisins du GTFS" }
+        : { label: "Nouveau", className: "badge-success", title: "Nouvel arrêt (créé à l'envoi)" };
+  }
+}
+
 /** Champs de regroupement d'un nouvel arrêt, tels qu'attendus par `api/add_ligne.php` (`nouveaux_arrets[]`). */
 export function nouvelArretExtra(it: PlanItem): Record<string, string | number> {
   const extra: Record<string, string | number> = {};
