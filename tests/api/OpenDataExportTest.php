@@ -6,7 +6,8 @@ require_once __DIR__ . '/ApiTestCase.php';
  * Lot 8quater : l'export open data (cron export_open_data.php) lit `acces_falaise`.
  * Les clés `velo_id` du GeoJSON publié sont renommées `acces_id` (décision Yoann,
  * changement visible pour les consommateurs externes). Les accès de type `pied`
- * ne sont pas des tracés : ils n'apparaissent pas dans itineraires-velo.geojson.
+ * ne sont pas des itinéraires vélo : ils n'apparaissent pas dans itineraires-velo.geojson
+ * (leurs tracés GPX, quand il y en a, sont dans itineraires-pied.geojson).
  */
 final class OpenDataExportTest extends ApiTestCase
 {
@@ -50,6 +51,26 @@ final class OpenDataExportTest extends ApiTestCase
     $bilan = $this->lancerExport();
     $velos = self::dbQueryOne("SELECT COUNT(*) AS n FROM acces_falaise WHERE type = 'velo' AND public >= 0");
     $this->assertSame((int) $velos['n'], $bilan['itineraires_velo'] + $bilan['itineraires_velo_sans_gpx'], 'seuls les accès vélo sont exportés comme itinéraires');
+  }
+
+  public function testLesAccesAPiedAvecGpxSontExportesAPart(): void
+  {
+    $bilan = $this->lancerExport();
+    $fichier = dirname(__DIR__, 2) . '/public/open-data/itineraires-pied.geojson';
+    $this->assertFileExists($fichier);
+    $geo = json_decode(file_get_contents($fichier), true);
+    $this->assertCount($bilan['itineraires_pied'], $geo['features']);
+
+    $ids = array_column(self::dbQuery("SELECT acces_id FROM acces_falaise WHERE type = 'pied' AND public >= 0"), 'acces_id');
+    foreach ($geo['features'] as $f) {
+      $this->assertContains((string) $f['properties']['acces_id'], array_map('strval', $ids), 'uniquement des accès de type pied');
+      $this->assertContains($f['geometry']['type'], ['LineString', 'MultiLineString']);
+    }
+
+    $velo = json_decode(file_get_contents(dirname(__DIR__, 2) . '/public/open-data/itineraires-velo.geojson'), true);
+    $idsVelo = array_column(array_column($velo['features'], 'properties'), 'acces_id');
+    $idsPied = array_column(array_column($geo['features'], 'properties'), 'acces_id');
+    $this->assertSame([], array_intersect($idsVelo, $idsPied), 'aucun accès à pied dans itineraires-velo.geojson');
   }
 
   public function testLesLignesDeTransportSontExportees(): void

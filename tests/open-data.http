@@ -20,6 +20,9 @@ GET http://localhost:4000/open-data/falaises-details.geojson
 ### URL canonique itinéraires vélo (tracés GPX agrégés en LineString)
 GET http://localhost:4000/open-data/itineraires-velo.geojson
 
+### URL canonique itinéraires à pied (accès `pied` ayant un GPX, LineString)
+GET http://localhost:4000/open-data/itineraires-pied.geojson
+
 ### URL canonique arrêts (points, référentiel multimodal hors arrêts supprimés)
 GET http://localhost:4000/open-data/arrets.geojson
 
@@ -31,6 +34,9 @@ GET http://localhost:4000/open-data/download.php?f=falaises
 
 ### Accès direct itinéraires vélo
 GET http://localhost:4000/open-data/download.php?f=itineraires-velo
+
+### Accès direct itinéraires à pied
+GET http://localhost:4000/open-data/download.php?f=itineraires-pied
 
 ### Accès direct arrêts
 GET http://localhost:4000/open-data/download.php?f=arrets
@@ -45,4 +51,4 @@ GET http://localhost:4000/open-data/download.php?f=nimportequoi
 ### Contrôle après exécution du cron : les 5 fichiers doivent être réécrits
 ### (comparer les dates) et répondre 200 sur leurs URL canoniques ci-dessus.
 ### Le nombre de features est retourné par le cron lui-même :
-###   {"falaises":N,"itineraires_velo":N,"arrets":N,"details":N,"complet":N}
+###   {"falaises":N,"itineraires_velo":N,"itineraires_pied":N,"arrets":N,"details":N,"complet":N}

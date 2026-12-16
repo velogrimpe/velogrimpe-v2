@@ -4,6 +4,12 @@ Tous les changements notables de ce projet sont documentés dans ce fichier.
 
 Le format s'appuie sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 
+## 2026-12-16
+
+### Added
+
+- **Open data** : nouvel export `itineraires-pied.geojson` (`/open-data/itineraires-pied.geojson`), les tracés (LineString) des accès à pied (`acces_falaise.type = 'pied'`) qui ont un fichier GPX, avec distance, dénivelés et arrêt de départ (`arret_depart`). Fichier distinct de `itineraires-velo.geojson`, inchangé. Ajouté aussi à `complet.geojson` (`vg_type` = `itineraire_pied`) et au bilan du cron (`itineraires_pied`). Fichier servi par `download.php` (slug `itineraires-pied`) et réécriture `.htaccess` ; lien dans `infos.php` et `public_html/README.md`.
+
 ## 2026-12-12
 
 ### Changed
