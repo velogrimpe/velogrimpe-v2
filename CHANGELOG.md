@@ -4,6 +4,14 @@ Tous les changements notables de ce projet sont documentés dans ce fichier.
 
 Le format s'appuie sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 
+## 2026-12-17
+
+### Changed
+
+- **Admin « Arrêts et lignes » : formulaire d'import GTFS enrichi** (`AdminLigneGtfsImport.vue`, « + » des lignes et « Import GTFS » d'une ligne). Plus d'étape de choix : dès le GTFS chargé, un écran complet affiche (avec un sélecteur de route qui ré-analyse à chaque changement, pour explorer le GTFS ; ✓ = ligne déjà enregistrée, ✓✓ = enregistrée pendant la session) les champs de la ligne importés mais éditables, une carte MapLibre (`LigneImportMap.vue`) avec le tracé, les arrêts et les falaises, le bilan des arrêts, et permet de **lier des falaises aux arrêts** (falaises proches ou clic sur la carte). Boutons « Ajouter / Modifier la ligne » et « … et continuer à importer » (enregistre puis ouvre la route suivante du même GTFS). Textes adaptés à la création (« Importé depuis le GTFS ») et bilan regroupé (« 81 créés (+ 71 absorbés) » (créés = orphelins + parents, absorbés = enfants créés − parents créés), compteurs à 0 masqués). La carte montre aussi, en fond, les lignes TER / TGV et les gares (PMTiles, nom des gares au survol). Le champ « Fichier GTFS (URL) » n'existe plus dans ce formulaire : le lien conservé sur la ligne est l'URL chargée à l'étape 1. Logique pure dans `frontend/src/utils/gtfs-ligne.ts`.
+- `api/add_ligne.php` : nouveau paramètre `liens_falaises[]` (accès à pied créés dans la transaction, sur l'arrêt racine si regroupé) ; la réponse contient `liens_crees`. `admin/arrets_lignes.php` expose `falaise_ids` par arrêt. Tests : `AddLigneFalaisesTest`, `gtfs-ligne.test.ts`, e2e `admin-arrets-lignes.spec.ts`.
+- **Tests e2e (Playwright) : plus aucun mail envoyé.** `tests/e2e/global-setup.ts` pose `public/tmp/e2e-disable-mail.flag` le temps de la suite ; `sendMail()` l'accepte en plus du marqueur PHPUnit. Avant, seul PHPUnit coupait l'envoi, et les parcours e2e (ex. création de ligne) notifiaient réellement l'admin.
+
 ## 2026-12-16
 
 ### Added

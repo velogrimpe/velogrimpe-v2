@@ -37,6 +37,17 @@ pas les ralentir. Seules les adresses de contact sont autorisées
 (`contact@velogrimpe.fr`, `contact_mail` de `config.php`, contact du
 rassemblement) ; la liste est en tête du fichier.
 
+## Mail désactivé pendant la suite
+
+Plusieurs parcours testés ici (`add_ligne.php`, `add_arret.php`,
+`add_velo.php`…) notifient l'admin par mail via `lib/sendmail.php` (Mailgun).
+`global-setup.ts` pose `public/tmp/e2e-disable-mail.flag` au début de la suite
+et le retire à la fin (même si des tests échouent) ; tant qu'il existe,
+`sendMail()` renvoie `true` sans rien envoyer. C'est le même mécanisme que
+PHPUnit (`public/tmp/phpunit-disable-mail.flag`, cf. `tests/api/README.md`),
+avec un marqueur par suite. Après un `kill -9`, un marqueur orphelin coupe les
+mails en dev local : le supprimer à la main.
+
 ## Structure des tests
 
 ```

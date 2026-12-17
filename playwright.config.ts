@@ -7,6 +7,10 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./tests/e2e",
 
+  // Coupe l'envoi de mail (lib/sendmail.php) le temps de la suite : sans ça,
+  // chaque test passant par add_ligne.php, add_arret.php... notifie l'admin.
+  globalSetup: "./tests/e2e/global-setup.ts",
+
   // Run tests in parallel
   fullyParallel: true,
 

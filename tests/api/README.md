@@ -87,8 +87,12 @@ suite plante) ; `sendMail()` le détecte et renvoie `true` sans faire l'appel
 réseau. Un fichier plutôt qu'un en-tête HTTP : un en-tête serait un signal
 falsifiable par n'importe quel client externe, un fichier ne l'est pas.
 
+La suite Playwright fait de même avec son propre marqueur
+(`public/tmp/e2e-disable-mail.flag`, cf. `tests/e2e/README.md`) ; `sendMail()`
+accepte l'un ou l'autre.
+
 Si les mails de dev cessent d'arriver en local en dehors des tests, vérifier
-qu'un `public/tmp/phpunit-disable-mail.flag` orphelin n'est pas resté après
+qu'un `public/tmp/*-disable-mail.flag` orphelin n'est pas resté après
 un crash de la suite (`kill -9`, par ex.) — le supprimer suffit.
 
 À partir du Lot 2 du plan (`docs/plan-implementation-arrets.md`), tout

@@ -159,6 +159,27 @@ Content-Type: application/json
   ]
 }
 
+### Import GTFS avec liens falaise ↔ arrêt (api/add_ligne.php, public)
+# liens_falaises[] : { falaise_id, arret_id } (arrêt existant, présent dans arret_ids) ou { falaise_id, nouvel_arret } (index dans nouveaux_arrets).
+# Crée un accès à pied par lien, dans la transaction de la ligne ; sur l'arrêt racine si l'arrêt est regroupé.
+# 400 : index invalide / arrêt hors de la ligne ; 404 : falaise inconnue (tout est annulé).
+# Réponse : { success, ligne_id, arrets_crees, parents, liens_crees }.
+POST {{host}}/api/add_ligne.php
+Content-Type: application/json
+
+{
+  "ligne_id": null,
+  "nom": "Test - Ligne avec liens falaise",
+  "numero": "L23",
+  "arret_ids": [],
+  "nouveaux_arrets": [
+    { "nom": "Pied de falaise", "lat": 46.1364, "lng": 5.1933, "types": ["bus"], "stop_id": "F1" }
+  ],
+  "liens_falaises": [
+    { "falaise_id": 1, "nouvel_arret": 0 }
+  ]
+}
+
 ### Modifier le nom et les modalités d'un arrêt (admin) : met à jour nom + slug + types. 400 nom vide / types invalides, 404 introuvable,
 ### 409 arrêt supprimé ou types d'un parent modifiés. Types : ter, tgv, bus, tram, metro, telepherique.
 POST {{host}}/api/update_arret.php
