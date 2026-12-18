@@ -18,10 +18,13 @@ const GTFS_ZIP = resolve(ROOT, 'assets/gtfs_savoie.zip')
 const GTFS_URL = 'https://gtfs.test/permanent/savoie.zip'
 
 /** Charge le GTFS de test depuis une URL factice (avec CORS) : aucun accès réseau réel. */
-async function chargerGtfs(page: Page) {
+async function mockGtfs(page: Page) {
   await page.route(GTFS_URL, (route) =>
     route.fulfill({ body: readFileSync(GTFS_ZIP), contentType: 'application/zip', headers: { 'access-control-allow-origin': '*' } }),
   )
+}
+async function chargerGtfs(page: Page) {
+  await mockGtfs(page)
   await page.getByTestId('gtfs-url').fill(GTFS_URL)
   await page.getByTestId('gtfs-load').click()
 }
@@ -87,19 +90,40 @@ test('Modifier un arrêt : dialog nom + modalités, plus de bouton Renommer', as
   await expect.poll(() => mysql(`SELECT CONCAT(nom, '|', bus, tram) FROM arrets WHERE id = ${id}`)).toBe('PHPUnit e2e admin arret renommé|11')
 })
 
-test('Modifier une ligne : infos de base, tracé et arrêts conservés', async ({ page, request }) => {
+test('Modifier une ligne : ouvre le formulaire GTFS (GTFS chargé, ligne sélectionnée, tracé et arrêts sur la carte)', async ({ page, request }) => {
   const arret = creerArret('PHPUnit e2e admin arret ligne')
+  const geometry = { type: 'MultiLineString', coordinates: [[[5.38, 43.82], [5.39, 43.83]]] }
+  const id = await creerLigne(request, { geometry, arret_ids: [arret], gtfs_url: GTFS_URL })
+  await mockGtfs(page)
+  await page.goto(`${PAGE}?q=PHPUnit e2e admin ligne`)
+  await page.locator(`[data-edit-ligne="${id}"]`).click()
+  // Aucun clic sur « Charger » : le GTFS de la ligne est chargé et analysé à l'ouverture
+  await expect(page.getByTestId('gtfs-formulaire')).toBeVisible()
+  await expect(page.locator('#dlg-ligne')).toHaveCount(0)
+  await expect(page.locator('dialog[open] h3')).toContainText('modifier')
+  await expect(page.getByTestId('gtfs-champ-numero')).toHaveValue('E2E')
+  await expect(page.getByTestId('gtfs-carte')).toBeVisible()
+  await expect(page.getByTestId('gtfs-geometry')).toBeVisible()
+})
+
+test('Modifier une ligne sans GTFS : le formulaire s\'ouvre sur les données actuelles et enregistre', async ({ page, request }) => {
+  const arret = creerArret('PHPUnit e2e admin arret sans gtfs')
   const geometry = { type: 'MultiLineString', coordinates: [[[5.38, 43.82], [5.39, 43.83]]] }
   const id = await creerLigne(request, { geometry, arret_ids: [arret] })
   await page.goto(`${PAGE}?q=PHPUnit e2e admin ligne`)
   await page.locator(`[data-edit-ligne="${id}"]`).click()
-  await expect(page.locator('#dlg-ligne')).toBeVisible()
-  await expect(page.locator('#ligne-numero')).toHaveValue('E2E')
-  await page.fill('#ligne-nom', 'PHPUnit e2e admin ligne modifiée')
-  await page.fill('#ligne-operateur', 'Opérateur e2e')
-  await page.getByRole('button', { name: 'Valider' }).last().click()
+  await expect(page.getByTestId('gtfs-formulaire')).toBeVisible()
+  await expect(page.locator('dialog[open] h3')).toContainText('Modifier la ligne')
+  await expect(page.getByTestId('gtfs-champ-numero')).toHaveValue('E2E')
+  await expect(page.getByTestId('gtfs-carte')).toBeVisible()
+  await expect(page.getByTestId('gtfs-geometry')).toContainText('conservé')
+  await expect(page.getByTestId('gtfs-bilan')).toHaveCount(0)
+  await expect(page.getByTestId('gtfs-continuer')).toHaveCount(0)
+  await expect(page.getByTestId('gtfs-diff')).toContainText('1 arrêt(s) de la ligne')
+  await page.getByTestId('gtfs-champ-nom').fill('PHPUnit e2e admin ligne sans gtfs')
+  await page.getByTestId('gtfs-enregistrer').click()
   await page.waitForLoadState('load')
-  await expect.poll(() => mysql(`SELECT CONCAT(nom, '|', operateur) FROM lignes_transport WHERE id = ${id}`)).toBe('PHPUnit e2e admin ligne modifiée|Opérateur e2e')
+  await expect.poll(() => mysql(`SELECT nom FROM lignes_transport WHERE id = ${id}`)).toBe('PHPUnit e2e admin ligne sans gtfs')
   expect(mysql(`SELECT COUNT(*) FROM lignes_transport WHERE id = ${id} AND geometry IS NOT NULL`)).toBe('1')
   expect(mysql(`SELECT COUNT(*) FROM arrets_lignes_transport WHERE ligne_id = ${id}`)).toBe('1')
 })
@@ -114,7 +138,7 @@ async function ouvrirFormulaire(page: Page) {
 test('Import GTFS : formulaire, bilan puis confirmation remplace tracé et arrêts', async ({ page, request }) => {
   const id = await creerLigne(request, { nom: 'PHPUnit e2e admin gtfs' })
   await page.goto(`${PAGE}?q=PHPUnit e2e admin gtfs`)
-  await page.locator(`[data-gtfs-ligne="${id}"]`).click()
+  await page.locator(`[data-edit-ligne="${id}"]`).click()
   await chargerGtfs(page)
   // Plus d'étape de choix : l'écran complet est là dès le chargement, avec la 1re route
   await expect(page.getByTestId('gtfs-formulaire')).toBeVisible()

@@ -4,6 +4,13 @@ Tous les changements notables de ce projet sont documentés dans ce fichier.
 
 Le format s'appuie sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 
+## 2026-12-18
+
+### Changed
+
+- **Admin « Arrêts et lignes »** : sans `gtfs_url`, « Modifier » ouvre quand même le formulaire, sur les champs, le tracé et les arrêts actuels de la ligne (édition des champs, liens aux falaises ; pas de bilan ni de « et continuer ») ; on peut charger un GTFS depuis ce formulaire.
+- **Admin « Arrêts et lignes »** : « Modifier » d'une ligne ouvre le formulaire GTFS (le bouton « Import GTFS » séparé est supprimé) ; le GTFS de la ligne (`gtfs_url`) est chargé et analysé à l'ouverture, avec la route de la ligne présélectionnée (même référence, sinon même numéro). Le dialog de modification des infos de base est supprimé (`api/update_ligne.php` reste disponible).
+
 ## 2026-12-17
 
 ### Changed

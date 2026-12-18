@@ -83,7 +83,8 @@ const catalog = computed<ArretGeo[]>(() =>
 const arretsById = computed(() => new Map<number, ArretPage>(page.value.arrets.map((a) => [a.id, a])));
 
 interface Plan {
-  route: GtfsRoute;
+  /** null : édition sans GTFS (arrêts et tracé actuels de la ligne) */
+  route: GtfsRoute | null;
   /** Champs de la route GTFS (proposés quand ils diffèrent de la saisie) */
   gtfs: LigneFields;
   diff: GtfsDiff;
@@ -100,6 +101,7 @@ const routeIdx = ref("");
 const preset = ref<Ligne | null>(null); // ligne d'où l'on vient (mise à jour) ; null : création / détection
 const cible = ref<Ligne | null>(null); // ligne mise à jour par l'enregistrement (null : nouvelle ligne)
 const cibleArretIds = ref<number[]>([]); // arrêts déjà liés à la ligne cible
+const presetArretIds = ref<number[]>([]); // arrêts de la ligne d'origine (retour à l'édition sans GTFS)
 const plan = ref<Plan | null>(null);
 const form = ref<LigneForm | null>(null);
 const added = ref<Set<number>>(new Set());
@@ -117,6 +119,7 @@ const dirty = ref(false); // une ligne a été enregistrée : la page est rechar
 const libelle = (l: { numero: string | null; nom: string }) => `${l.numero ? l.numero + " — " : ""}${l.nom}`;
 const working = computed(() => busy.value || reading.value || analysing.value);
 const etape3 = computed(() => !!plan.value && !!form.value);
+const sansGtfs = computed(() => !!plan.value && plan.value.route === null);
 const verbe = computed(() => (cible.value ? "Modifier" : "Ajouter"));
 const lignesTriees = computed(() => [...page.value.lignes].sort((a, b) => libelle(a).localeCompare(libelle(b), "fr")));
 
@@ -158,6 +161,7 @@ function reset() {
   resetPlan();
   cible.value = null;
   preset.value = null;
+  presetArretIds.value = [];
   importees.value = new Set();
   message.value = null;
   busy.value = false;
@@ -165,6 +169,33 @@ function reset() {
   analysing.value = false;
   loadedUrl.value = "";
   dirty.value = false;
+}
+
+/** Édition d'une ligne sans GTFS : champs, arrêts et tracé actuels ; seuls les champs et les liens aux falaises évoluent. */
+function ouvrirSansGtfs() {
+  const l = preset.value;
+  if (!l) return;
+  const lies = new Set(presetArretIds.value);
+  const gtfs: LigneFields = { nom: "", numero: null, operateur: null, operateur_url: null, horaire_url: null, ref: "", couleur: null };
+  plan.value = {
+    route: null,
+    gtfs,
+    diff: {
+      served: catalog.value
+        .filter((a) => lies.has(a.id))
+        .map((arret) => ({ arret, by: "id" as const, stop: { id: "", nom: arret.nom, lat: arret.lat, lng: arret.lng, parentId: null } })),
+      added: [],
+      removed: [],
+    },
+    geometry: null,
+    types: [],
+  };
+  cible.value = l;
+  cibleArretIds.value = presetArretIds.value;
+  form.value = formulaireInitial(gtfs, l, l.gtfs_url ?? "");
+  added.value = new Set();
+  removed.value = new Set();
+  liens.value = [];
 }
 
 async function fetchLigne(id: number): Promise<{ ligne: Ligne; arretIds: number[] }> {
@@ -180,10 +211,16 @@ async function open(ligneId: number | null) {
   dlg.value?.showModal();
   if (ligneId === null) return;
   try {
-    const { ligne } = await fetchLigne(ligneId);
+    const { ligne, arretIds } = await fetchLigne(ligneId);
     preset.value = ligne;
-    // Ne remplace pas une URL déjà saisie pendant le chargement de la ligne
-    if (!gtfsUrl.value) gtfsUrl.value = ligne.gtfs_url ?? "";
+    presetArretIds.value = arretIds;
+    // Ne remplace pas une URL déjà saisie (ni un GTFS déjà en cours de chargement) pendant la lecture de la ligne
+    if (gtfsUrl.value || feed.value || reading.value || plan.value) return;
+    if (ligne.gtfs_url) {
+      gtfsUrl.value = ligne.gtfs_url;
+      // GTFS connu : chargé et analysé aussitôt (route de la ligne présélectionnée)
+      await charger();
+    } else ouvrirSansGtfs();
   } catch (e) {
     error.value = `Ligne illisible : ${e instanceof Error ? e.message : e}`;
   }
@@ -201,6 +238,16 @@ function close() {
 // Échap ne ferme pas le formulaire en cours de saisie
 const onCancel = () => !etape3.value && !busy.value && close();
 
+/** Route à ouvrir d'abord : celle de la ligne d'où l'on vient (même référence, sinon même numéro unique), sinon la première. */
+function routeInitiale(): number {
+  const p = preset.value;
+  if (!p) return 0;
+  const liee = routes.value.findIndex((r) => trouverLigne(page.value.lignes, loadedUrl.value, r)?.id === p.id);
+  if (liee >= 0) return liee;
+  const memeNumero = routes.value.flatMap((r, i) => (p.numero && r.numero === p.numero ? [i] : []));
+  return memeNumero.length === 1 ? memeNumero[0] : 0;
+}
+
 async function charger() {
   const url = gtfsUrl.value.trim();
   feed.value = null;
@@ -211,6 +258,7 @@ async function charger() {
   loadedUrl.value = "";
   if (!parseGtfsUrl(url)) {
     error.value = "Saisissez l'URL (http ou https) du fichier GTFS.";
+    ouvrirSansGtfs();
     return;
   }
   reading.value = true;
@@ -223,6 +271,7 @@ async function charger() {
   } catch (err) {
     feed.value = null;
     error.value = `GTFS non chargé : ${err instanceof Error ? err.message : err}`;
+    ouvrirSansGtfs();
     return;
   } finally {
     reading.value = false;
@@ -230,11 +279,11 @@ async function charger() {
   if (!routes.value.length) {
     feed.value = null;
     error.value = "Aucune ligne (routes.txt) dans ce GTFS.";
+    ouvrirSansGtfs();
     return;
   }
   // Route du même numéro que la ligne si elle est unique, sinon la première : l'écran complet s'affiche dès le chargement
-  const memeNumero = routes.value.flatMap((r, i) => (preset.value?.numero && r.numero === preset.value.numero ? [i] : []));
-  routeIdx.value = String(memeNumero.length === 1 ? memeNumero[0] : 0);
+  routeIdx.value = String(routeInitiale());
   await analyser();
 }
 
@@ -357,7 +406,8 @@ async function confirmer(continuer: boolean) {
   const nouveauxArrets: Record<string, unknown>[] = [];
   // index (dans diff.added) d'un arrêt à créer → position dans `nouveaux_arrets`
   const positionNouveau = new Map<number, number>();
-  diff.served.forEach((s) =>
+  // Sans GTFS : aucune référence à écrire, les arrêts de la ligne restent tels quels
+  (p.route ? diff.served : []).forEach((s) =>
     refs.push({ arret_id: s.arret.id, stop_id: s.stop.id, nom: s.stop.nom, ...(s.by === "id" ? { lat: s.stop.lat, lng: s.stop.lng } : {}) }),
   );
   diff.added.forEach((a, i) => {
@@ -404,7 +454,7 @@ async function confirmer(continuer: boolean) {
       `${cible.value ? "Ligne modifiée" : "Ligne créée"} : ${f.nom.trim()} — ${body.arrets_crees?.length ?? 0} arrêt(s) créé(s)` +
       (body.liens_crees ? `, ${body.liens_crees} lien(s) à une falaise` : "") +
       ".";
-    importees.value = new Set(importees.value).add(p.route.id);
+    importees.value = new Set(importees.value).add(p.route!.id);
     preset.value = null;
     await rafraichir();
     busy.value = false;
@@ -436,10 +486,11 @@ const CHAMPS_FORM: { key: Champ; label: string; span: string; type?: string; pla
 
 <template>
   <dialog ref="dlg" class="modal" @cancel.prevent="onCancel">
-    <div class="modal-box flex flex-col gap-3" :class="feed ? 'w-11/12 max-w-7xl' : 'w-11/12 max-w-3xl'">
+    <div class="modal-box flex flex-col gap-3" :class="feed || sansGtfs ? 'w-11/12 max-w-7xl' : 'w-11/12 max-w-3xl'">
       <h3 class="font-bold text-lg">
-        Import GTFS :
-        <template v-if="etape3">{{ cible ? `modifier ${libelle(cible)}` : "nouvelle ligne" }}</template>
+        {{ sansGtfs ? "Modifier la ligne" : "Import GTFS" }} :
+        <template v-if="sansGtfs && cible">{{ libelle(cible) }} #{{ cible.id }}</template>
+        <template v-else-if="etape3">{{ cible ? `modifier ${libelle(cible)}` : "nouvelle ligne" }}</template>
         <template v-else>{{ preset ? libelle(preset) : "ajouter une ligne" }}</template>
       </h3>
 
@@ -527,7 +578,7 @@ const CHAMPS_FORM: { key: Champ; label: string; span: string; type?: string; pla
           ✓ : ligne déjà enregistrée (elle sera modifiée) ; ✓✓ : enregistrée pendant cet import. Changer de ligne remplace le formulaire en cours.
         </p>
       </template>
-      <p v-else class="text-sm opacity-70">
+      <p v-else-if="!etape3" class="text-sm opacity-70">
         Une fois le GTFS chargé, ses lignes s'explorent une à une : champs, tracé et arrêts s'affichent sur une carte, où vous pouvez aussi lier
         les arrêts aux falaises avant d'enregistrer.
       </p>
@@ -557,15 +608,16 @@ const CHAMPS_FORM: { key: Champ; label: string; span: string; type?: string; pla
             </div>
 
             <p class="text-sm" data-testid="gtfs-geometry">
-              <b>Tracé :</b> {{ libelleTrace(!cible, plan.geometry ? plan.geometry.coordinates.length : null) }}
+              <b>Tracé :</b>
+              {{ sansGtfs ? "tracé actuel conservé (affiché sur la carte)." : libelleTrace(!cible, plan.geometry ? plan.geometry.coordinates.length : null) }}
             </p>
 
             <div class="flex flex-col gap-3 text-sm" data-testid="gtfs-diff">
-              <p class="rounded-md bg-base-200 p-2" data-testid="gtfs-bilan">
+              <p v-if="!sansGtfs" class="rounded-md bg-base-200 p-2" data-testid="gtfs-bilan">
                 <b>Bilan :</b> {{ bilanTexte }}.
               </p>
-              <details v-if="served.length">
-                <summary class="cursor-pointer font-bold">{{ served.length }} arrêt(s) déjà desservi(s)</summary>
+              <details v-if="served.length" :open="sansGtfs">
+                <summary class="cursor-pointer font-bold">{{ served.length }} {{ sansGtfs ? "arrêt(s) de la ligne" : "arrêt(s) déjà desservi(s)" }}</summary>
                 <ul class="mt-1 ml-2 max-h-40 overflow-y-auto">
                   <li v-for="s in served" :key="s.key">
                     <button type="button" class="link link-hover text-left" @click="focus = { key: s.key, nonce: Date.now() }">{{ s.nom }}</button>
@@ -604,7 +656,7 @@ const CHAMPS_FORM: { key: Champ; label: string; span: string; type?: string; pla
                 </ul>
               </section>
               <i class="text-xs opacity-70">
-                Rien n'est enregistré avant « {{ verbe }} la ligne ».<template v-if="cible"> Les arrêts retirés ne sont pas supprimés, seulement déliés de la ligne.</template>
+                Rien n'est enregistré avant « {{ verbe }} la ligne ».<template v-if="sansGtfs"> Pour mettre à jour le tracé et les arrêts, chargez un GTFS ci-dessus : le formulaire en cours est alors remplacé.</template><template v-else-if="cible"> Les arrêts retirés ne sont pas supprimés, seulement déliés de la ligne.</template>
               </i>
             </div>
           </div>
@@ -612,7 +664,7 @@ const CHAMPS_FORM: { key: Champ; label: string; span: string; type?: string; pla
           <div class="lg:sticky lg:top-0 lg:self-start">
             <!-- nouvelle carte (et nouvelle vue) pour chaque ligne analysée -->
             <LigneImportMap
-              :key="`${plan.route.id}:${cible?.id ?? 'new'}`"
+              :key="`${plan.route?.id ?? 'actuel'}:${cible?.id ?? 'new'}`"
               :geometry="geometrieCarte"
               :couleur="form.couleur"
               :stops="mapStops"
@@ -630,7 +682,7 @@ const CHAMPS_FORM: { key: Champ; label: string; span: string; type?: string; pla
       <div class="modal-action mt-0 flex-wrap">
         <button type="button" class="btn btn-sm" :disabled="busy" data-testid="gtfs-fermer" @click="close">Fermer</button>
         <template v-if="plan && form">
-          <button type="button" class="btn btn-sm btn-outline btn-primary" :disabled="busy || !form.nom.trim()" data-testid="gtfs-continuer" @click="confirmer(true)">
+          <button v-if="!sansGtfs" type="button" class="btn btn-sm btn-outline btn-primary" :disabled="busy || !form.nom.trim()" data-testid="gtfs-continuer" @click="confirmer(true)">
             {{ verbe }} et continuer à importer
           </button>
           <button type="button" class="btn btn-sm btn-primary" :disabled="busy || !form.nom.trim()" data-testid="gtfs-enregistrer" @click="confirmer(false)">

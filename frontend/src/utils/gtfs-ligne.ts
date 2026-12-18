@@ -116,7 +116,7 @@ export function buildStops(diff: GtfsDiff, types: string[], arretsById: Map<numb
       nom: s.arret.nom,
       ...place(s.arret.id, s.arret),
       arretId: s.arret.id,
-      detail: `Déjà desservi (GTFS : ${s.stop.nom})`,
+      detail: s.stop.id ? `Déjà desservi (GTFS : ${s.stop.nom})` : "Arrêt de la ligne",
       badge: null,
       falaiseIds: falaisesDe(s.arret.id),
     }),
